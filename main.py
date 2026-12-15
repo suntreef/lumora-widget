@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Lumora 实时播放状态 - Windows 桌面悬浮窗 + 系统托盘
 
-v1.1.0：圆角悬浮窗、贴边隐藏、设置界面美化、GitHub Releases 在线更新。
+v1.2.0：高 DPI 清晰显示、无人播放时展示媒体库统计、自绘右键菜单。
 """
+import ctypes
 import json
 import os
 import subprocess
@@ -22,13 +23,14 @@ try:
 except ImportError:
     HAS_TRAY = False
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 GITHUB_REPO = "suntreef/lumora-widget"
 APP_NAME = "LumoraWidget"
 CONFIG_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), APP_NAME)
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 POLL_SECONDS = 5
 UPDATE_CHECK_SECONDS = 6 * 3600
+COUNTS_REFRESH_SECONDS = 10 * 60
 
 # 圆角抠图用的透明色（选一个界面里不会出现的颜色）
 TRANS = "#ff00fe"
@@ -38,11 +40,32 @@ SUB = "#9a9aa5"
 ACCENT = "#f9d94c"
 FIELD_BG = "#2a2a33"
 BORDER = "#3a3a44"
-FONT = "Microsoft YaHei UI"
+FONT = "Microsoft YaHei"
 
 EDGE_SNAP = 24      # 距屏幕边缘多少 px 内吸附
 EDGE_STRIP = 6      # 收起后露出的边条宽度
 EDGE_HIDE_DELAY = 1.0   # 鼠标移开后多少秒收回
+
+SCALE = 1.0  # DPI 缩放系数（96 DPI = 1.0），启动时按系统 DPI 设置
+
+
+def px(v):
+    """逻辑像素 -> 物理像素（高 DPI 下放大间距/尺寸，字体由 tk scaling 处理）。"""
+    return max(1, round(v * SCALE))
+
+
+def enable_dpi_awareness():
+    """声明 DPI 感知，避免 Windows 把窗口拉伸放大导致模糊。必须在建窗口前调用。"""
+    try:
+        # PROCESS_PER_MONITOR_DPI_AWARE = 2
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        return
+    except Exception:
+        pass
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass  # 非 Windows / 老系统：忽略
 
 
 def load_config():
@@ -77,6 +100,41 @@ def fetch_sessions(server, api_key):
         except Exception as e:
             last_err = str(e)
     raise RuntimeError(last_err or "连接失败")
+
+
+def fetch_counts(server, api_key):
+    """媒体库统计：Emby Items/Counts，兼容 /emby/Items/Counts 与 /Items/Counts。"""
+    server = server.rstrip("/")
+    last_err = None
+    for path in ("/emby/Items/Counts", "/Items/Counts"):
+        try:
+            r = requests.get(
+                server + path,
+                params={"api_key": api_key},
+                headers={"X-Emby-Token": api_key},
+                timeout=8,
+            )
+            if r.status_code == 200:
+                return r.json()
+            last_err = f"HTTP {r.status_code}"
+        except Exception as e:
+            last_err = str(e)
+    raise RuntimeError(last_err or "连接失败")
+
+
+def parse_counts(data):
+    """整理统计：电影/剧集/集数，缺字段按 0。"""
+    data = data or {}
+    return {
+        "movie": int(data.get("MovieCount") or 0),
+        "series": int(data.get("SeriesCount") or 0),
+        "episode": int(data.get("EpisodeCount") or 0),
+    }
+
+
+def fmt_counts(counts):
+    return (f"电影 {counts['movie']:,} 部 · 剧集 {counts['series']:,} 部"
+            f" · 共 {counts['episode']:,} 集")
 
 
 def fmt_time(ticks):
@@ -151,9 +209,9 @@ def rounded_rect(canvas, x1, y1, x2, y2, r, **kw):
 class RoundedWindow:
     """无边框圆角窗口：透明色抠角 + Canvas 圆角背景 + 内嵌 frame 放控件。"""
 
-    RADIUS = 14
-    PAD_X = 14
-    PAD_Y = 10
+    RADIUS = 16
+    PAD_X = 16
+    PAD_Y = 12
 
     def __init__(self, win):
         self.win = win
@@ -171,14 +229,14 @@ class RoundedWindow:
         self.canvas = tk.Canvas(win, bg=TRANS, highlightthickness=0, bd=0)
         self.canvas.place(x=0, y=0, relwidth=1, relheight=1)
         self.frame = tk.Frame(win, bg=BG)
-        self.frame.place(x=self.PAD_X, y=self.PAD_Y)
+        self.frame.place(x=px(self.PAD_X), y=px(self.PAD_Y))
         self._bg_id = None
 
     def fit(self, keep_pos=True):
         """按 frame 内容尺寸调整窗口大小并重画圆角背景。返回 (w, h)。"""
         self.win.update_idletasks()
-        w = self.frame.winfo_reqwidth() + self.PAD_X * 2
-        h = self.frame.winfo_reqheight() + self.PAD_Y * 2
+        w = self.frame.winfo_reqwidth() + px(self.PAD_X) * 2
+        h = self.frame.winfo_reqheight() + px(self.PAD_Y) * 2
         x, y = self.win.winfo_x(), self.win.winfo_y()
         if keep_pos:
             self.win.geometry(f"{w}x{h}+{x}+{y}")
@@ -188,7 +246,7 @@ class RoundedWindow:
         if self._bg_id is not None:
             self.canvas.delete(self._bg_id)
         self._bg_id = rounded_rect(
-            self.canvas, 0, 0, w, h, self.RADIUS,
+            self.canvas, 0, 0, w, h, px(self.RADIUS),
             fill=BG, outline=BORDER, width=1)
         self.canvas.tag_lower(self._bg_id)
         return w, h
@@ -196,7 +254,7 @@ class RoundedWindow:
 
 def styled_entry(parent, value="", show=None, width=42):
     e = tk.Entry(parent, width=width, show=show or "", bg=FIELD_BG, fg=FG,
-                 insertbackground=FG, relief="flat", font=(FONT, 10),
+                 insertbackground=FG, relief="flat", font=(FONT, 11),
                  highlightthickness=1, highlightbackground=BORDER,
                  highlightcolor=ACCENT)
     e.insert(0, value)
@@ -226,9 +284,9 @@ class SettingsDialog(tk.Toplevel):
         f.configure(padx=6, pady=4)
 
         title = tk.Label(f, text="🎬 Lumora 设置", bg=BG, fg=ACCENT,
-                         font=(FONT, 13, "bold"))
+                         font=(FONT, 14, "bold"))
         title.grid(row=0, column=0, sticky="w", pady=(2, 10))
-        close = tk.Label(f, text="✕", bg=BG, fg=SUB, font=(FONT, 11),
+        close = tk.Label(f, text="✕", bg=BG, fg=SUB, font=(FONT, 12),
                          cursor="hand2")
         close.grid(row=0, column=1, sticky="e", pady=(2, 10))
         close.bind("<Button-1>", lambda e: self.destroy())
@@ -238,7 +296,7 @@ class SettingsDialog(tk.Toplevel):
             w.bind("<B1-Motion>", self._drag_move)
 
         def label(row, text):
-            tk.Label(f, text=text, bg=BG, fg=SUB, font=(FONT, 9)).grid(
+            tk.Label(f, text=text, bg=BG, fg=SUB, font=(FONT, 10)).grid(
                 row=row, column=0, columnspan=2, sticky="w", pady=(8, 3))
 
         label(1, "服务器地址（如 http://192.168.1.10:18096）")
@@ -249,7 +307,7 @@ class SettingsDialog(tk.Toplevel):
         self.key = styled_entry(f, cfg.get("api_key", ""), show="•")
         self.key.grid(row=4, column=0, columnspan=2, sticky="ew", ipady=5)
 
-        label(5, "GitHub Token（可选，在线更新用，私有仓库需要）")
+        label(5, "GitHub Token（可选，仓库公开时在线更新不需要）")
         self.token = styled_entry(f, cfg.get("github_token", ""), show="•")
         self.token.grid(row=6, column=0, columnspan=2, sticky="ew", ipady=5)
 
@@ -257,12 +315,12 @@ class SettingsDialog(tk.Toplevel):
         tk.Checkbutton(
             f, text="贴边隐藏（拖到屏幕边缘自动收起，悬停滑出）",
             variable=self.edge_var, bg=BG, fg=FG, selectcolor=FIELD_BG,
-            activebackground=BG, activeforeground=FG, font=(FONT, 10),
+            activebackground=BG, activeforeground=FG, font=(FONT, 11),
             highlightthickness=0, bd=0, cursor="hand2").grid(
             row=7, column=0, columnspan=2, sticky="w", pady=(12, 2))
 
-        self.status = tk.Label(f, text="", bg=BG, fg=SUB, font=(FONT, 9),
-                               wraplength=360, justify="left")
+        self.status = tk.Label(f, text="", bg=BG, fg=SUB, font=(FONT, 10),
+                               wraplength=400, justify="left")
         self.status.grid(row=8, column=0, columnspan=2, sticky="w",
                          pady=(6, 2))
 
@@ -329,10 +387,57 @@ class SettingsDialog(tk.Toplevel):
         self.destroy()
 
 
+class ContextMenu(tk.Toplevel):
+    """自绘深色圆角右键菜单（替代原生 Menu），悬停黄色高亮，点击外部关闭。"""
+
+    ITEMS = ("设置", "检查更新", "隐藏", None, "退出")  # None = 分隔线
+
+    def __init__(self, master, x, y, actions):
+        super().__init__(master)
+        self.ui = RoundedWindow(self)
+        self.ui.RADIUS = 12
+        f = self.ui.frame
+        for label in self.ITEMS:
+            if label is None:
+                tk.Frame(f, bg=BORDER, height=1).pack(
+                    fill="x", padx=px(4), pady=px(4))
+                continue
+            item = tk.Label(f, text=label, bg=BG, fg=FG, anchor="w",
+                            font=(FONT, 11), padx=px(12), pady=px(6),
+                            width=14, cursor="hand2")
+            item.pack(fill="x")
+            item.bind("<Enter>", lambda e, w=item: w.configure(
+                bg=FIELD_BG, fg=ACCENT))
+            item.bind("<Leave>", lambda e, w=item: w.configure(bg=BG, fg=FG))
+            item.bind("<Button-1>",
+                      lambda e, a=actions[label]: self._pick(a))
+        w, h = self.ui.fit(keep_pos=False)
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        x = min(x, sw - w - 4)
+        y = min(y, sh - h - 4)
+        self.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        self.focus_force()
+        self.bind("<FocusOut>", lambda e: self.destroy())
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.bind("<Button-3>", lambda e: self.destroy())
+
+    def _pick(self, action):
+        self.destroy()
+        action()
+
+
 class Widget:
     def __init__(self):
         self.cfg = load_config()
+        enable_dpi_awareness()
         self.root = tk.Tk()
+        global SCALE
+        try:
+            dpi = self.root.winfo_fpixels("1i")  # 物理像素/英寸
+            SCALE = max(1.0, dpi / 96.0)
+            self.root.tk.call("tk", "scaling", dpi / 72.0)
+        except tk.TclError:
+            SCALE = 1.0
         self.root.title("Lumora")
         self.ui = RoundedWindow(self.root)
         self.frame = self.ui.frame
@@ -345,7 +450,10 @@ class Widget:
         self.expanded = True
         self._outside_since = None
         self._anim_token = 0
-        self.win_w, self.win_h = 360, 60
+        self.win_w, self.win_h = px(380), px(64)
+        self.counts = None
+        self._counts_at = 0
+        self._menu = None
         self._bind_drag(self.root)
         self._bind_drag(self.ui.canvas)
         self._bind_drag(self.frame)
@@ -363,7 +471,7 @@ class Widget:
     # ---------- 位置 / 拖动 / 贴边隐藏 ----------
     def _place_default(self):
         sw = self.root.winfo_screenwidth()
-        self.root.geometry(f"+{sw - 400}+40")
+        self.root.geometry(f"+{sw - px(420)}+{px(40)}")
 
     def _bind_drag(self, widget):
         widget.bind("<ButtonPress-1>", self._start_drag)
@@ -390,13 +498,13 @@ class Widget:
         x, y = self.root.winfo_x(), self.root.winfo_y()
         sw = self.root.winfo_screenwidth()
         w = self.win_w
-        if x <= EDGE_SNAP:
+        if x <= px(EDGE_SNAP):
             self.docked = "left"
             self.root.geometry(f"+0+{max(y, 0)}")
-        elif x + w >= sw - EDGE_SNAP:
+        elif x + w >= sw - px(EDGE_SNAP):
             self.docked = "right"
             self.root.geometry(f"+{sw - w}+{max(y, 0)}")
-        elif y <= EDGE_SNAP:
+        elif y <= px(EDGE_SNAP):
             self.docked = "top"
             self.root.geometry(f"+{x}+0")
         else:
@@ -412,11 +520,11 @@ class Widget:
         sw = self.root.winfo_screenwidth()
         w, h = self.win_w, self.win_h
         if self.docked == "left":
-            return (0, y), (-(w - EDGE_STRIP), y)
+            return (0, y), (-(w - px(EDGE_STRIP)), y)
         if self.docked == "right":
-            return (sw - w, y), (sw - EDGE_STRIP, y)
+            return (sw - w, y), (sw - px(EDGE_STRIP), y)
         if self.docked == "top":
-            return (x, 0), (x, -(h - EDGE_STRIP))
+            return (x, 0), (x, -(h - px(EDGE_STRIP)))
         return (x, y), (x, y)
 
     def _animate_to(self, tx, ty):
@@ -466,13 +574,17 @@ class Widget:
         self.root.after(200, self._edge_watch)
 
     def _context_menu(self, e):
-        m = tk.Menu(self.root, tearoff=0)
-        m.add_command(label="设置", command=self.open_settings)
-        m.add_command(label="检查更新", command=lambda: self.check_update(manual=True))
-        m.add_command(label="隐藏", command=self.hide)
-        m.add_separator()
-        m.add_command(label="退出", command=self.quit)
-        m.tk_popup(e.x_root, e.y_root)
+        if self._menu is not None:
+            try:
+                self._menu.destroy()
+            except tk.TclError:
+                pass
+        self._menu = ContextMenu(self.root, e.x_root, e.y_root, {
+            "设置": self.open_settings,
+            "检查更新": lambda: self.check_update(manual=True),
+            "隐藏": self.hide,
+            "退出": self.quit,
+        })
 
     # ---------- 渲染 ----------
     def _clear(self):
@@ -491,38 +603,58 @@ class Widget:
     def _render_message(self, text):
         self._clear()
         lbl = tk.Label(self.frame, text=f"🎬 Lumora · {text}", bg=BG,
-                       fg=SUB, font=(FONT, 10))
+                       fg=SUB, font=(FONT, 11, "bold"))
         lbl.pack(anchor="w")
         self._bind_drag(lbl)
+        self._fit()
+
+    def _render_idle(self):
+        """无人播放：标题 + 媒体库统计一行。"""
+        self._clear()
+        head = tk.Label(self.frame, text="🎬 Lumora · 无人播放", bg=BG,
+                        fg=ACCENT, font=(FONT, 11, "bold"))
+        head.pack(anchor="w")
+        self._bind_drag(head)
+        stats = fmt_counts(self.counts) if self.counts else "媒体库统计加载中…"
+        line = tk.Label(self.frame, text=stats, bg=BG, fg=SUB,
+                        font=(FONT, 10))
+        line.pack(anchor="w", pady=(px(3), 0))
+        self._bind_drag(line)
         self._fit()
 
     def _render_rows(self, rows):
         self._clear()
         head = tk.Label(self.frame, text=f"🎬 Lumora · {len(rows)} 人在看",
-                        bg=BG, fg=ACCENT, font=(FONT, 10, "bold"))
-        head.pack(anchor="w", pady=(0, 4))
+                        bg=BG, fg=ACCENT, font=(FONT, 11, "bold"))
+        head.pack(anchor="w", pady=(0, px(6)))
         self._bind_drag(head)
         for r in rows:
             line1 = tk.Label(
                 self.frame,
                 text=f"{r['user']} · {r['title']}"
                      + (f"  [{r['marks']}]" if r["marks"] else ""),
-                bg=BG, fg=FG, font=(FONT, 10),
-                wraplength=340, justify="left")
+                bg=BG, fg=FG, font=(FONT, 11),
+                wraplength=px(360), justify="left")
             line1.pack(anchor="w")
             self._bind_drag(line1)
-            bar = tk.Canvas(self.frame, width=340, height=5, bg=BORDER,
+            bw, bh = px(360), px(6)
+            bar = tk.Canvas(self.frame, width=bw, height=bh, bg=BG,
                             highlightthickness=0)
-            bar.create_rectangle(0, 0, 340 * r["pct"] / 100, 5,
-                                 fill=ACCENT, outline="")
-            bar.pack(anchor="w", pady=(2, 1))
+            rounded_rect(bar, 0, 0, bw, bh, bh // 2, fill=BORDER, outline="")
+            fill_w = bw * r["pct"] / 100
+            if fill_w >= bh:
+                rounded_rect(bar, 0, 0, fill_w, bh, bh // 2,
+                             fill=ACCENT, outline="")
+            elif fill_w > 0:
+                bar.create_oval(0, 0, bh, bh, fill=ACCENT, outline="")
+            bar.pack(anchor="w", pady=(px(4), px(3)))
             self._bind_drag(bar)
             line2 = tk.Label(
                 self.frame,
                 text=f"{r['pos']} / {r['total']} · {r['pct']:.0f}%"
                      + (f" · {r['device']}" if r["device"] else ""),
-                bg=BG, fg=SUB, font=(FONT, 8))
-            line2.pack(anchor="w", pady=(0, 6))
+                bg=BG, fg=SUB, font=(FONT, 9))
+            line2.pack(anchor="w", pady=(0, px(8)))
             self._bind_drag(line2)
         self._fit()
 
@@ -536,10 +668,17 @@ class Widget:
             try:
                 sessions = fetch_sessions(cfg["server"], cfg["api_key"])
                 rows = parse_playing(sessions)
+                if time.time() - self._counts_at >= COUNTS_REFRESH_SECONDS:
+                    self._counts_at = time.time()
+                    try:
+                        self.counts = parse_counts(
+                            fetch_counts(cfg["server"], cfg["api_key"]))
+                    except Exception:
+                        pass  # 统计失败不影响播放状态，下个周期再试
                 if rows:
                     self.root.after(0, lambda: self._render_rows(rows))
                 else:
-                    self.root.after(0, lambda: self._render_message("无人播放"))
+                    self.root.after(0, self._render_idle)
                 self._update_tray_tip(len(rows))
             except Exception:
                 self.root.after(0, lambda: self._render_message("连接失败，重试中"))
@@ -553,27 +692,21 @@ class Widget:
         self.root.after(UPDATE_CHECK_SECONDS * 1000, self._update_loop)
 
     def check_update(self, manual=False):
+        # 仓库公开时无需 Token；填了就带上（私有仓库/限流时有用）
         token = (self.cfg.get("github_token") or "").strip()
-        if not token:
-            # 私有仓库无 token 查不到 Release，自动检查静默跳过
-            if manual:
-                messagebox.showinfo(
-                    "Lumora 更新",
-                    "仓库是私有的，在线更新需要在「设置」里填 GitHub Token"
-                    "（只需 repo 只读权限）。", parent=self.root)
-            return
         threading.Thread(target=self._check_update_work,
                          args=(token, manual), daemon=True).start()
 
     def _check_update_work(self, token, manual):
-        headers = {"Authorization": f"Bearer {token}",
-                   "Accept": "application/vnd.github+json"}
+        headers = {"Accept": "application/vnd.github+json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
         try:
             r = requests.get(
                 f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
                 headers=headers, timeout=15)
             if r.status_code == 404:
-                raise RuntimeError("还没有发布 Release（或 Token 无权访问仓库）")
+                raise RuntimeError("还没有发布 Release")
             r.raise_for_status()
             rel = r.json()
         except Exception as e:
@@ -615,12 +748,15 @@ class Widget:
 
     def _download_update(self, asset, token):
         try:
-            # 私有仓库资产必须走 API 地址 + octet-stream，不能用浏览器下载链接
-            r = requests.get(
-                asset["url"],
-                headers={"Authorization": f"Bearer {token}",
-                         "Accept": "application/octet-stream"},
-                timeout=120, stream=True)
+            # 有 Token 走 API 资产地址（私有仓库必须）；无 Token 用公开下载链接
+            if token:
+                url = asset["url"]
+                headers = {"Authorization": f"Bearer {token}",
+                           "Accept": "application/octet-stream"}
+            else:
+                url = asset["browser_download_url"]
+                headers = {}
+            r = requests.get(url, headers=headers, timeout=120, stream=True)
             r.raise_for_status()
             tmp = os.path.join(tempfile.gettempdir(), "LumoraWidget_new.exe")
             with open(tmp, "wb") as f:
@@ -709,6 +845,8 @@ class Widget:
                                f"+{max(self.root.winfo_y(), 0)}")
             self.docked = None
             self.expanded = True
+        self._counts_at = 0  # 服务器可能换了，统计立即重拉
+        self.counts = None
         self._render_message("连接中…")
 
     def quit(self):
