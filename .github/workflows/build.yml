@@ -4,6 +4,10 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -24,3 +28,11 @@ jobs:
         with:
           name: LumoraWidget
           path: dist/LumoraWidget.exe
+      # 打 v* 标签时发布 Release，供程序在线更新下载
+      # 注意：发版前先把 main.py 里的 VERSION 改成与标签一致（如标签 v1.1.0 → VERSION = "1.1.0"）
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/LumoraWidget.exe
+          generate_release_notes: true
