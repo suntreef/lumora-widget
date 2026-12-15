@@ -2,7 +2,7 @@
 
 Windows 桌面悬浮窗 + 系统托盘，实时显示拾光 Lumora（Emby 协议兼容媒体服务器）的播放状态：谁在看、看什么、进度、暂停/转码标记。每 5 秒刷新。
 
-圆角半透明悬浮窗，可拖动；拖到屏幕左/右/上边缘会自动贴边收起成小边条，鼠标悬停滑出、移开 1 秒收回（可在设置里关闭）。
+圆角半透明悬浮窗（高 DPI 清晰显示，不模糊），可拖动；无人播放时显示媒体库统计（电影/剧集/集数，每 10 分钟刷新）；右键是自绘深色圆角菜单。拖到屏幕左/右/上边缘会自动贴边收起成小边条，鼠标悬停滑出、移开 1 秒收回（可在设置里关闭）。
 
 ## 下载
 
@@ -23,12 +23,9 @@ Windows 桌面悬浮窗 + 系统托盘，实时显示拾光 Lumora（Emby 协议
 
 程序启动时和每 6 小时自动检查 GitHub Releases 最新版，发现新版弹窗确认后自动下载、替换自身并重启；也可以在托盘菜单里手动「检查更新」。
 
-**注意：本仓库是私有的**，不填 GitHub Token 时查不到 Release，自动检查会静默跳过。要用在线更新，在设置里填一个 GitHub Token：
+本仓库已公开，在线更新**不需要填 GitHub Token**。设置里的 Token 是可选的（仓库转私有或 GitHub 限流时才需要，只读权限即可），只保存在本机 `%APPDATA%\LumoraWidget\config.json`。
 
-- GitHub → Settings → Developer settings → Personal access tokens，创建一个只读 token 即可（classic token 勾 `repo` 只读范围；fine-grained token 只授权本仓库的 Contents 只读）。
-- Token 只保存在本机 `%APPDATA%\LumoraWidget\config.json`，只用于查询 Release 和下载 exe。
-
-发版流程（维护者）：先把 `main.py` 里的 `VERSION` 改成新版本号，提交后打同名标签推送，如 `git tag v1.1.0 && git push origin v1.1.0`，Actions 会构建 exe 并发布 Release。
+发版流程（维护者）：先把 `main.py` 里的 `VERSION` 改成新版本号，提交后打同名标签推送，如 `git tag v1.2.0 && git push origin v1.2.0`，Actions 会构建 exe 并发布 Release。
 
 ## 开机自启
 
@@ -36,7 +33,7 @@ Windows 桌面悬浮窗 + 系统托盘，实时显示拾光 Lumora（Emby 协议
 
 ## 说明
 
-- 无人播放时显示「无人播放」小条；连接失败显示「连接失败，重试中」，恢复后自动继续。
-- 托盘图标悬停显示当前播放人数，双击托盘图标显示/隐藏悬浮窗。
+- 无人播放时显示「无人播放」+ 媒体库统计（电影/剧集/集数）；连接失败显示「连接失败，重试中」，恢复后自动继续。
+- 托盘图标悬停显示当前播放人数，双击托盘图标显示/隐藏悬浮窗（托盘菜单是系统原生样式，无法自定义）。
 - 贴边隐藏按主显示器边缘计算；多显示器时请贴主屏的边。
 - 本地开发运行：`pip install -r requirements.txt && python main.py`（源码模式不能在线自更新，会弹窗提示）。
